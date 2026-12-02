@@ -46,8 +46,11 @@ class MainActivity : FragmentActivity() {
         } catch (_: Throwable) {
         }
 
-        val serviceIntent = Intent(this, ChildGuardService::class.java)
-        ContextCompat.startForegroundService(this, serviceIntent)
+        try {
+            val serviceIntent = Intent(this, ChildGuardService::class.java)
+            ContextCompat.startForegroundService(this, serviceIntent)
+        } catch (_: Throwable) {
+        }
 
         setContent {
             SafeOrbitTheme {

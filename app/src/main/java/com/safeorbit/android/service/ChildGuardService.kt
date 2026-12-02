@@ -24,6 +24,8 @@ import android.os.Looper
 import android.provider.CallLog
 import android.provider.Telephony
 import androidx.core.app.NotificationCompat
+import android.content.pm.ServiceInfo
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.*
 import com.google.firebase.auth.FirebaseAuth
@@ -75,7 +77,19 @@ class ChildGuardService : Service() {
             .setOngoing(true)
             .build()
 
-        startForeground(101, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    101,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(101, notification)
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     @SuppressLint("MissingPermission")

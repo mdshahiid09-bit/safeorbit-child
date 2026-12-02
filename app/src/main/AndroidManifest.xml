@@ -83,7 +83,7 @@
             android:name=".service.ChildGuardService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="location|dataSync" />
+            android:foregroundServiceType="dataSync" />
 
         <!-- Accessibility Guard Service -->
         <service
