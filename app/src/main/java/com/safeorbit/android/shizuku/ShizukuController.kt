@@ -8,7 +8,6 @@ import android.util.Base64
 import rikka.shizuku.Shizuku
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.InputStreamReader
 
 object ShizukuController {
@@ -40,21 +39,26 @@ object ShizukuController {
         }
     }
 
+    private fun startShizukuProcess(command: String): Process {
+        val method = Shizuku::class.java.getDeclaredMethod(
+            "newProcess",
+            Array<String>::class.java,
+            Array<String>::class.java,
+            String::class.java
+        )
+        method.isAccessible = true
+        return method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
+    }
+
     fun runShellCommand(command: String): Pair<Boolean, String> {
-        if (!hasShizukuPermission()) return Pair(false, "Shizuku permission not granted")
+        if (!hasShizukuPermission()) return Pair(false, "Shizuku not active")
         return try {
-            val method = Shizuku::class.java.getDeclaredMethod(
-                "newProcess",
-                Array<String>::class.java,
-                Array<String>::class.java,
-                String::class.java
-            )
-            method.isAccessible = true
-            val process = method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
+            val process = startShizukuProcess(command)
             val stdout = BufferedReader(InputStreamReader(process.inputStream)).readText()
             val stderr = BufferedReader(InputStreamReader(process.errorStream)).readText()
             val exitCode = process.waitFor()
-            if (exitCode == 0) Pair(true, stdout.trim()) else Pair(false, stderr.trim())
+            if (exitCode == 0) Pair(true, stdout.trim())
+            else Pair(false, (stderr.ifBlank { stdout }).trim())
         } catch (e: Throwable) {
             Pair(false, e.localizedMessage ?: "Shell error")
         }
@@ -105,19 +109,21 @@ object ShizukuController {
     }
 
     fun setDeviceLockPin(newPin: String, oldPin: String = ""): Pair<Boolean, String> {
-        return if (oldPin.isNotBlank()) {
-            runShellCommand("locksettings set-pin --old $oldPin $newPin")
+        val cmd = if (oldPin.isNotBlank()) {
+            "locksettings set-pin --user 0 --old $oldPin $newPin || locksettings set-pin --old $oldPin $newPin"
         } else {
-            runShellCommand("locksettings set-pin $newPin")
+            "locksettings set-pin --user 0 $newPin || locksettings set-pin $newPin"
         }
+        return runShellCommand(cmd)
     }
 
     fun clearDeviceLockPin(oldPin: String = ""): Pair<Boolean, String> {
-        return if (oldPin.isNotBlank()) {
-            runShellCommand("locksettings clear --old $oldPin")
+        val cmd = if (oldPin.isNotBlank()) {
+            "locksettings clear --user 0 --old $oldPin || locksettings clear --old $oldPin"
         } else {
-            runShellCommand("locksettings clear")
+            "locksettings clear --user 0 || locksettings clear"
         }
+        return runShellCommand(cmd)
     }
 
     fun rebootDeviceNow() {
@@ -128,19 +134,19 @@ object ShizukuController {
         runShellCommand("svc power shutdown")
     }
 
-    fun setWifiEnabled(enabled: Boolean) {
-        if (enabled) {
-            runShellCommand("svc wifi enable; cmd wifi set-wifi-enabled enabled; settings put global wifi_on 1")
+    fun setWifiEnabled(enabled: Boolean): Pair<Boolean, String> {
+        return if (enabled) {
+            runShellCommand("cmd wifi set-wifi-enabled enabled; svc wifi enable; settings put global wifi_on 1")
         } else {
-            runShellCommand("svc wifi disable; cmd wifi set-wifi-enabled disabled; settings put global wifi_on 0")
+            runShellCommand("cmd wifi set-wifi-enabled disabled; svc wifi disable; settings put global wifi_on 0")
         }
     }
 
-    fun setMobileDataEnabled(enabled: Boolean) {
-        if (enabled) {
-            runShellCommand("svc data enable; settings put global mobile_data 1")
+    fun setMobileDataEnabled(enabled: Boolean): Pair<Boolean, String> {
+        return if (enabled) {
+            runShellCommand("cmd phone data enable; svc data enable; settings put global mobile_data 1")
         } else {
-            runShellCommand("svc data disable; settings put global mobile_data 0")
+            runShellCommand("cmd phone data disable; svc data disable; settings put global mobile_data 0")
         }
     }
 
@@ -165,17 +171,38 @@ object ShizukuController {
         runShellCommand("pm uninstall --user 0 $packageName")
     }
 
+    fun setMediaMute(muted: Boolean) {
+        if (muted) {
+            runShellCommand("cmd media_session volume --stream 3 --set 0")
+        } else {
+            runShellCommand("cmd media_session volume --stream 3 --set 8")
+        }
+    }
+
+    fun setScreenBrightness(level: Int) {
+        val safeLevel = level.coerceIn(10, 255)
+        runShellCommand("settings put system screen_brightness_mode 0; settings put system screen_brightness $safeLevel")
+    }
+
+    fun setStudyDndEnabled(enabled: Boolean) {
+        runShellCommand(if (enabled) "cmd notification set_dnd priority" else "cmd notification set_dnd off")
+    }
+
     fun captureScreenBase64(context: Context): String? {
         if (!hasShizukuPermission()) return null
         return try {
-            val tmpFile = File("/data/local/tmp/safeorbit_snap.png")
-            runShellCommand("screencap -p /data/local/tmp/safeorbit_snap.png && chmod 644 /data/local/tmp/safeorbit_snap.png")
-            if (!tmpFile.exists()) return null
-            val bmp = BitmapFactory.decodeFile(tmpFile.absolutePath) ?: return null
-            val scaled = Bitmap.createScaledBitmap(bmp, 480, (480f * bmp.height / bmp.width).toInt(), true)
+            val process = startShizukuProcess("screencap -p")
+            val rawBytes = process.inputStream.readBytes()
+            process.waitFor()
+            if (rawBytes.isEmpty()) return null
+            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+            val targetW = 480
+            val targetH = (targetW.toFloat() * bmp.height / bmp.width).toInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+            bmp.recycle()
             val baos = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, 60, baos)
-            tmpFile.delete()
+            scaled.recycle()
             Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
         } catch (_: Throwable) {
             null

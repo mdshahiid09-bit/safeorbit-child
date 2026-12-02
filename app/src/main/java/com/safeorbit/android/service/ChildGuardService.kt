@@ -56,6 +56,8 @@ class ChildGuardService : Service() {
     private var lastHandledAppActionTs = 0L
     private var lastHandledGpsRefreshTs = 0L
     private var lastHandledSnapshotTs = 0L
+    private var lastWifiDisabled: Boolean? = null
+    private var lastMobileDataDisabled: Boolean? = null
 
     private var attachedParentUid: String? = null
     private var locationStarted = false
@@ -250,25 +252,46 @@ class ChildGuardService : Service() {
 
                 handleSiren(playSiren)
 
-                if (ShizukuController.hasShizukuPermission()) {
-                    ShizukuController.setWifiEnabled(!wifiDisabled)
-                    ShizukuController.setMobileDataEnabled(!mobileDataDisabled)
+                if (lastWifiDisabled != wifiDisabled) {
+                    lastWifiDisabled = wifiDisabled
+                    serviceScope.launch {
+                        if (ShizukuController.hasShizukuPermission()) {
+                            ShizukuController.setWifiEnabled(!wifiDisabled)
+                            ackCommand(childRef, if (wifiDisabled) "Wi-Fi Disabled" else "Wi-Fi Enabled")
+                        } else {
+                            ackCommand(childRef, "Wi-Fi Failed (Enable Shizuku)")
+                        }
+                    }
+                }
+
+                if (lastMobileDataDisabled != mobileDataDisabled) {
+                    lastMobileDataDisabled = mobileDataDisabled
+                    serviceScope.launch {
+                        if (ShizukuController.hasShizukuPermission()) {
+                            ShizukuController.setMobileDataEnabled(!mobileDataDisabled)
+                            ackCommand(childRef, if (mobileDataDisabled) "Mobile Data Disabled" else "Mobile Data Enabled")
+                        } else {
+                            ackCommand(childRef, "Data Failed (Enable Shizuku)")
+                        }
+                    }
                 }
 
                 if (pinActionTs > 0L && pinActionTs != lastHandledPinTs) {
                     lastHandledPinTs = pinActionTs
-                    when (pinActionType) {
-                        "SET_DEVICE_PIN" -> {
-                            val (ok, err) = ShizukuController.setDeviceLockPin(newPinVal, oldPinVal)
-                            ackCommand(childRef, if (ok) "Device PIN Updated" else "PIN Set Failed: $err")
-                        }
-                        "CLEAR_DEVICE_PIN" -> {
-                            val (ok, err) = ShizukuController.clearDeviceLockPin(oldPinVal)
-                            ackCommand(childRef, if (ok) "Device PIN Cleared" else "PIN Clear Failed: $err")
-                        }
-                        "RESET_APP_PIN" -> {
-                            if (newPinVal.isNotBlank()) prefs.setAppPin(newPinVal) else prefs.clearPin()
-                            ackCommand(childRef, "SafeOrbit App PIN Reset")
+                    serviceScope.launch {
+                        when (pinActionType) {
+                            "SET_DEVICE_PIN" -> {
+                                val (ok, err) = ShizukuController.setDeviceLockPin(newPinVal, oldPinVal)
+                                ackCommand(childRef, if (ok) "Device PIN Updated" else "PIN Error: $err")
+                            }
+                            "CLEAR_DEVICE_PIN" -> {
+                                val (ok, err) = ShizukuController.clearDeviceLockPin(oldPinVal)
+                                ackCommand(childRef, if (ok) "Device PIN Cleared" else "PIN Clear Error: $err")
+                            }
+                            "RESET_APP_PIN" -> {
+                                if (newPinVal.isNotBlank()) prefs.setAppPin(newPinVal) else prefs.clearPin()
+                                ackCommand(childRef, "SafeOrbit App PIN Reset")
+                            }
                         }
                     }
                 }
