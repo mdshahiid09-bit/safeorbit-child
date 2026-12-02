@@ -13,7 +13,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.location.Geocoder
+import android.location.Location
 import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
@@ -24,11 +26,9 @@ import android.os.Looper
 import android.provider.CallLog
 import android.provider.Telephony
 import androidx.core.app.NotificationCompat
-import android.content.pm.ServiceInfo
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.*
-import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.*
 import com.safeorbit.android.admin.SafeOrbitDeviceAdminReceiver
 import com.safeorbit.android.shizuku.ShizukuController
@@ -48,14 +48,16 @@ class ChildGuardService : Service() {
     private var sirenRingtone: Ringtone? = null
     private var lastHandledRebootTs = 0L
     private var lastHandledShutdownTs = 0L
+    private var attachedParentUid: String? = null
+    private var locationStarted = false
 
     override fun onCreate() {
         super.onCreate()
         prefs = SecurityPrefs(this)
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         startForegroundNotification()
-        startLocationUpdates()
-        startCommandAndPolicySync()
+        ensureLocationUpdatesStarted()
+        watchBindingAndAttachListeners()
         startPeriodicTelemetryLoop()
     }
 
@@ -72,7 +74,7 @@ class ChildGuardService : Service() {
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("SafeOrbit Protection Active")
-            .setContentText("Device wellbeing & safety sync running")
+            .setContentText("Real-time safety, GPS & parent sync active")
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setOngoing(true)
             .build()
@@ -93,32 +95,43 @@ class ChildGuardService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun startLocationUpdates() {
+    private fun ensureLocationUpdatesStarted() {
         val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!hasFine) return
+        val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!hasFine && !hasCoarse) return
 
-        val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 30_000L)
-            .setMinUpdateIntervalMillis(15_000L)
+        // Immediate lastLocation push so GPS never stays at 0.0, 0.0
+        fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
+            if (loc != null) pushLocationToFirebase(loc)
+        }
+
+        if (locationStarted) return
+        locationStarted = true
+
+        val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 15_000L)
+            .setMinUpdateIntervalMillis(8_000L)
             .build()
 
         fusedLocationClient.requestLocationUpdates(req, object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
                 val loc = result.lastLocation ?: return
-                val parentUid = prefs.getBoundParentUid() ?: return
-                val deviceId = prefs.getDeviceId()
-                val addressText = resolveAddress(loc.latitude, loc.longitude)
-
-                val childRef = db.child("parents").child(parentUid).child("children").child(deviceId)
-                childRef.updateChildren(
-                    mapOf(
-                        "latitude" to loc.latitude,
-                        "longitude" to loc.longitude,
-                        "locationAddress" to addressText,
-                        "locationUpdatedAt" to System.currentTimeMillis()
-                    )
-                )
+                pushLocationToFirebase(loc)
             }
         }, Looper.getMainLooper())
+    }
+
+    private fun pushLocationToFirebase(loc: Location) {
+        val parentUid = prefs.getBoundParentUid() ?: return
+        val deviceId = prefs.getDeviceId()
+        val addressText = resolveAddress(loc.latitude, loc.longitude)
+        db.child("parents").child(parentUid).child("children").child(deviceId).updateChildren(
+            mapOf(
+                "latitude" to loc.latitude,
+                "longitude" to loc.longitude,
+                "locationAddress" to addressText,
+                "locationUpdatedAt" to System.currentTimeMillis()
+            )
+        )
     }
 
     private fun resolveAddress(lat: Double, lng: Double): String {
@@ -131,36 +144,38 @@ class ChildGuardService : Service() {
         }
     }
 
-    private fun startCommandAndPolicySync() {
-        val user = FirebaseAuth.getInstance().currentUser
+    private fun watchBindingAndAttachListeners() {
         val deviceId = prefs.getDeviceId()
 
-        // Watch pairing link node so if parent binds via code, child automatically saves parentUid
-        if (user != null) {
-            db.child("child_devices").child(deviceId).addValueEventListener(object : ValueEventListener {
-                override fun onDataChange(snapshot: DataSnapshot) {
-                    val boundParent = snapshot.child("boundParentUid").getValue(String::class.java)
-                    val boundEmail = snapshot.child("boundParentEmail").getValue(String::class.java) ?: ""
-                    if (!boundParent.isNullOrEmpty() && prefs.getBoundParentUid() != boundParent) {
-                        prefs.saveBoundParent(boundParent, boundEmail)
+        // Always watch child_devices/{deviceId} regardless of auth timing so binding is detected instantly
+        db.child("child_devices").child(deviceId).addValueEventListener(object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val boundParent = snapshot.child("boundParentUid").getValue(String::class.java)
+                val boundEmail = snapshot.child("boundParentEmail").getValue(String::class.java) ?: ""
+                if (!boundParent.isNullOrEmpty()) {
+                    prefs.saveBoundParent(boundParent, boundEmail)
+                    if (attachedParentUid != boundParent) {
                         attachParentListeners(boundParent, deviceId)
                     }
                 }
-                override fun onCancelled(error: DatabaseError) {}
-            })
-        }
+            }
+            override fun onCancelled(error: DatabaseError) {}
+        })
 
         prefs.getBoundParentUid()?.let { parentUid ->
-            attachParentListeners(parentUid, deviceId)
+            if (attachedParentUid != parentUid) {
+                attachParentListeners(parentUid, deviceId)
+            }
         }
     }
 
     private fun attachParentListeners(parentUid: String, deviceId: String) {
+        attachedParentUid = parentUid
         val childRef = db.child("parents").child(parentUid).child("children").child(deviceId)
         childRef.child("online").onDisconnect().setValue(false)
         childRef.child("online").setValue(true)
 
-        // Listen for instant commands
+        // Listen for instant remote commands
         childRef.child("commands").addValueEventListener(object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val lockScreen = snapshot.child("lockScreen").getValue(Boolean::class.java) ?: false
@@ -184,6 +199,7 @@ class ChildGuardService : Service() {
                         putExtra("reason", "Phone is frozen in Kiosk Mode by your Parent.")
                     }
                     startActivity(intent)
+                    ackCommand(childRef, "Kiosk Freeze ON")
                 }
 
                 handleSiren(playSiren)
@@ -208,17 +224,22 @@ class ChildGuardService : Service() {
             override fun onCancelled(error: DatabaseError) {}
         })
 
-        // Listen for App rules & limits
+        // Listen for App block & daily limit rules
         childRef.child("installedApps").addValueEventListener(object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val map = mutableMapOf<String, AppRule>()
                 for (appSnap in snapshot.children) {
-                    val rule = appSnap.getValue(AppRule::class.java) ?: continue
-                    if (rule.packageName.isNotEmpty()) {
-                        map[rule.packageName] = rule
-                        if (ShizukuController.hasShizukuPermission()) {
-                            ShizukuController.setAppSuspended(rule.packageName, rule.blocked)
-                        }
+                    val pkg = appSnap.child("packageName").getValue(String::class.java) ?: continue
+                    val name = appSnap.child("appName").getValue(String::class.java) ?: pkg
+                    val blocked = appSnap.child("blocked").getValue(Boolean::class.java) ?: false
+                    val limit = appSnap.child("dailyLimitMinutes").getValue(Int::class.java) ?: 0
+                    val used = appSnap.child("usedTodayMinutes").getValue(Int::class.java) ?: 0
+
+                    val rule = AppRule(pkg, name, blocked, limit, used)
+                    map[pkg] = rule
+
+                    if (ShizukuController.hasShizukuPermission()) {
+                        ShizukuController.setAppSuspended(pkg, blocked)
                     }
                 }
                 PolicyStateHolder.appRules = map
@@ -282,10 +303,19 @@ class ChildGuardService : Service() {
         serviceScope.launch {
             while (isActive) {
                 try {
+                    withContext(Dispatchers.Main) {
+                        ensureLocationUpdatesStarted()
+                    }
+                    val parentUid = prefs.getBoundParentUid()
+                    if (!parentUid.isNullOrEmpty() && attachedParentUid != parentUid) {
+                        withContext(Dispatchers.Main) {
+                            attachParentListeners(parentUid, prefs.getDeviceId())
+                        }
+                    }
                     syncDeviceTelemetry()
                 } catch (_: Exception) {
                 }
-                delay(25_000L)
+                delay(15_000L)
             }
         }
     }
@@ -324,8 +354,6 @@ class ChildGuardService : Service() {
             )
         )
 
-        // Sync installed user apps & today's usage minutes
-        val pm = packageManager
         val updates = mutableMapOf<String, Any>()
         for ((pkg, pair) in usageStats) {
             val safeKey = pkg.replace(".", "_")
@@ -342,7 +370,6 @@ class ChildGuardService : Service() {
             childRef.child("installedApps").updateChildren(updates)
         }
 
-        // Sync recent Call & SMS summary if permitted
         syncRecentCallsAndSms(childRef)
     }
 
@@ -425,6 +452,8 @@ class ChildGuardService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureLocationUpdatesStarted()
+        watchBindingAndAttachListeners()
         return START_STICKY
     }
 

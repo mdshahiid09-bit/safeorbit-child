@@ -7,7 +7,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.Manifest
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
@@ -311,6 +315,12 @@ fun ChildHomePairingScreen(viewModel: ChildViewModel) {
 fun ChildPermissionsScreen(viewModel: ChildViewModel) {
     val context = LocalContext.current
     val perms by viewModel.permissions.collectAsState()
+    val runtimeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        viewModel.refreshAllStates()
+        Toast.makeText(context, "Runtime permissions updated!", Toast.LENGTH_SHORT).show()
+    }
 
     LaunchedEffect(Unit) {
         viewModel.refreshAllStates()
@@ -434,6 +444,24 @@ fun ChildPermissionsScreen(viewModel: ChildViewModel) {
             granted = perms.accessibility,
             onGrant = {
                 context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        )
+
+        PermissionRowCard(
+            title = "GPS Location, Call & SMS Logs",
+            subtitle = "Required for live GPS map, Call history & SMS alerts",
+            granted = false,
+            onGrant = {
+                val list = mutableListOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.READ_CALL_LOG,
+                    Manifest.permission.READ_SMS
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    list.add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                runtimeLauncher.launch(list.toTypedArray())
             }
         )
 
