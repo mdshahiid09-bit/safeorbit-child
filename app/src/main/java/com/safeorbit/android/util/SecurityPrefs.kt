@@ -2,11 +2,11 @@ package com.safeorbit.android.util
 
 import android.content.Context
 import android.provider.Settings
+import android.util.Base64
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
-import android.util.Base64
 
 class SecurityPrefs(context: Context) {
     private val prefs = context.getSharedPreferences("safeorbit_secure_prefs", Context.MODE_PRIVATE)
@@ -57,7 +57,6 @@ class SecurityPrefs(context: Context) {
         }
     }
 
-    // PIN & Biometric Lock
     fun setAppPin(pin: String) {
         prefs.edit().putString("pin_hash", sha256(pin)).apply()
     }
@@ -79,7 +78,6 @@ class SecurityPrefs(context: Context) {
 
     fun isBiometricEnabled(): Boolean = prefs.getBoolean("biometric_enabled", false)
 
-    // Bound Parent Info
     fun saveBoundParent(parentUid: String, parentEmail: String) {
         prefs.edit()
             .putString("bound_parent_uid", parentUid)
@@ -89,5 +87,4 @@ class SecurityPrefs(context: Context) {
 
     fun getBoundParentUid(): String? = prefs.getString("bound_parent_uid", null)
     fun getBoundParentEmail(): String? = prefs.getString("bound_parent_email", null)
-    fun isBound(): Boolean = !getBoundParentUid().isNullOrEmpty()
 }

@@ -1,18 +1,19 @@
 package com.safeorbit.android.ui.screens
 
+import android.Manifest
 import android.app.admin.DevicePolicyManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
-import android.Manifest
 import android.os.Build
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -38,6 +39,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.safeorbit.android.admin.SafeOrbitDeviceAdminReceiver
 import com.safeorbit.android.shizuku.ShizukuController
 import com.safeorbit.android.viewmodel.ChildViewModel
@@ -189,7 +191,6 @@ fun ChildHomePairingScreen(viewModel: ChildViewModel) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Connection Status Banner
         Card(
             shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(
@@ -223,7 +224,6 @@ fun ChildHomePairingScreen(viewModel: ChildViewModel) {
             }
         }
 
-        // Encrypted 8-Digit Code + Eye Toggle + QR Card
         Card(
             shape = RoundedCornerShape(26.dp),
             modifier = Modifier
@@ -257,9 +257,9 @@ fun ChildHomePairingScreen(viewModel: ChildViewModel) {
                     ) {
                         Text(
                             text = if (isVisible) code else "****-****",
-                            fontSize = 26.sp,
+                            fontSize = 24.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 3.sp,
+                            letterSpacing = 2.sp,
                             color = MaterialTheme.colorScheme.primary
                         )
 
@@ -315,9 +315,16 @@ fun ChildHomePairingScreen(viewModel: ChildViewModel) {
 fun ChildPermissionsScreen(viewModel: ChildViewModel) {
     val context = LocalContext.current
     val perms by viewModel.permissions.collectAsState()
+    var runtimeGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
     val runtimeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    ) { res ->
+        runtimeGranted = res.values.any { it }
         viewModel.refreshAllStates()
         Toast.makeText(context, "Runtime permissions updated!", Toast.LENGTH_SHORT).show()
     }
@@ -348,7 +355,6 @@ fun ChildPermissionsScreen(viewModel: ChildViewModel) {
             }
         }
 
-        // Shizuku Master Card
         Card(
             shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)),
@@ -406,6 +412,24 @@ fun ChildPermissionsScreen(viewModel: ChildViewModel) {
         }
 
         PermissionRowCard(
+            title = "GPS Location, Call & SMS Logs",
+            subtitle = "Required for live GPS map, Call history & SMS alerts",
+            granted = runtimeGranted,
+            onGrant = {
+                val list = mutableListOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.READ_CALL_LOG,
+                    Manifest.permission.READ_SMS
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    list.add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                runtimeLauncher.launch(list.toTypedArray())
+            }
+        )
+
+        PermissionRowCard(
             title = "Device Administrator",
             subtitle = "Required for instant screen lock & uninstall protection",
             granted = perms.deviceAdmin,
@@ -430,7 +454,7 @@ fun ChildPermissionsScreen(viewModel: ChildViewModel) {
 
         PermissionRowCard(
             title = "Display Over Other Apps",
-            subtitle = "Required for lock screen shield & app limit overlays",
+            subtitle = "Required for permanent Kiosk freeze & app limit overlays",
             granted = perms.overlay,
             onGrant = {
                 val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
@@ -444,24 +468,6 @@ fun ChildPermissionsScreen(viewModel: ChildViewModel) {
             granted = perms.accessibility,
             onGrant = {
                 context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            }
-        )
-
-        PermissionRowCard(
-            title = "GPS Location, Call & SMS Logs",
-            subtitle = "Required for live GPS map, Call history & SMS alerts",
-            granted = false,
-            onGrant = {
-                val list = mutableListOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    Manifest.permission.ACCESS_COARSE_LOCATION,
-                    Manifest.permission.READ_CALL_LOG,
-                    Manifest.permission.READ_SMS
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    list.add(Manifest.permission.POST_NOTIFICATIONS)
-                }
-                runtimeLauncher.launch(list.toTypedArray())
             }
         )
 
@@ -497,13 +503,13 @@ private fun PermissionRowCard(
             }
             if (granted) {
                 AssistChip(
-                    onClick = {},
-                    label = { Text("Active") },
+                    onClick = onGrant,
+                    label = { Text("Active", maxLines = 1, softWrap = false) },
                     leadingIcon = { Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp)) }
                 )
             } else {
                 Button(onClick = onGrant, shape = RoundedCornerShape(12.dp)) {
-                    Text("Grant")
+                    Text("Grant", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -558,13 +564,14 @@ fun ChildWellbeingScreen(viewModel: ChildViewModel) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(item.appName, fontWeight = FontWeight.SemiBold)
                                 Text(item.packageName, style = MaterialTheme.typography.bodySmall)
                             }
                             Text(
                                 text = "${item.minutesToday} min",
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -591,7 +598,6 @@ fun ChildSecurityScreen(viewModel: ChildViewModel) {
     ) {
         Text("Security, Biometric & SOS", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
-        // Emergency SOS Card
         Card(
             shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -617,7 +623,6 @@ fun ChildSecurityScreen(viewModel: ChildViewModel) {
             }
         }
 
-        // PIN & Fingerprint Lock Setup
         Card(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("App Lock (PIN & Fingerprint)", fontWeight = FontWeight.Bold)
@@ -671,7 +676,7 @@ fun ChildSecurityScreen(viewModel: ChildViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text("Fingerprint Biometric Unlock", fontWeight = FontWeight.SemiBold)
                         Text("Use fingerprint sensor when opening SafeOrbit", style = MaterialTheme.typography.bodySmall)
                     }

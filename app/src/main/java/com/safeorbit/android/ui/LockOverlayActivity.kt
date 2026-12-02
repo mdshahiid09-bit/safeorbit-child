@@ -18,10 +18,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.google.firebase.database.FirebaseDatabase
 import com.safeorbit.android.ui.theme.SafeOrbitTheme
 import com.safeorbit.android.util.PolicyStateHolder
 import com.safeorbit.android.util.SecurityPrefs
-import com.google.firebase.database.FirebaseDatabase
 
 class LockOverlayActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,7 +35,7 @@ class LockOverlayActivity : ComponentActivity() {
             }
         })
 
-        val reason = intent.getStringExtra("reason") ?: "Device is locked by Parent Control."
+        val reason = intent.getStringExtra("reason") ?: PolicyStateHolder.kioskMessage
         val blockedPkg = intent.getStringExtra("blocked_pkg") ?: ""
         val prefs = SecurityPrefs(this)
 

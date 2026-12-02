@@ -23,6 +23,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.CallLog
 import android.provider.Telephony
 import androidx.core.app.NotificationCompat
@@ -33,6 +34,7 @@ import com.google.firebase.database.*
 import com.safeorbit.android.admin.SafeOrbitDeviceAdminReceiver
 import com.safeorbit.android.shizuku.ShizukuController
 import com.safeorbit.android.ui.LockOverlayActivity
+import com.safeorbit.android.ui.PermanentKioskOverlayManager
 import com.safeorbit.android.util.AppRule
 import com.safeorbit.android.util.PolicyStateHolder
 import com.safeorbit.android.util.SecurityPrefs
@@ -46,8 +48,15 @@ class ChildGuardService : Service() {
     private val db = FirebaseDatabase.getInstance().reference
     private lateinit var fusedLocationClient: FusedLocationProviderClient
     private var sirenRingtone: Ringtone? = null
+
     private var lastHandledRebootTs = 0L
     private var lastHandledShutdownTs = 0L
+    private var lastHandledUnlockTs = 0L
+    private var lastHandledPinTs = 0L
+    private var lastHandledAppActionTs = 0L
+    private var lastHandledGpsRefreshTs = 0L
+    private var lastHandledSnapshotTs = 0L
+
     private var attachedParentUid: String? = null
     private var locationStarted = false
 
@@ -95,14 +104,29 @@ class ChildGuardService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun ensureLocationUpdatesStarted() {
+    private fun ensureLocationUpdatesStarted(forceSingleFix: Boolean = false) {
         val hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
         val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!hasFine && !hasCoarse) return
+        if (!hasFine && !hasCoarse) {
+            if (ShizukuController.hasShizukuPermission()) {
+                ShizukuController.autoGrantAllAppPermissions(this)
+            }
+            return
+        }
 
-        // Immediate lastLocation push so GPS never stays at 0.0, 0.0
+        if (ShizukuController.hasShizukuPermission()) {
+            ShizukuController.forceLocationHighAccuracy()
+        }
+
         fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
             if (loc != null) pushLocationToFirebase(loc)
+        }
+
+        if (forceSingleFix) {
+            fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null)
+                .addOnSuccessListener { loc ->
+                    if (loc != null) pushLocationToFirebase(loc)
+                }
         }
 
         if (locationStarted) return
@@ -146,8 +170,6 @@ class ChildGuardService : Service() {
 
     private fun watchBindingAndAttachListeners() {
         val deviceId = prefs.getDeviceId()
-
-        // Always watch child_devices/{deviceId} regardless of auth timing so binding is detected instantly
         db.child("child_devices").child(deviceId).addValueEventListener(object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val boundParent = snapshot.child("boundParentUid").getValue(String::class.java)
@@ -175,17 +197,35 @@ class ChildGuardService : Service() {
         childRef.child("online").onDisconnect().setValue(false)
         childRef.child("online").setValue(true)
 
-        // Listen for instant remote commands
         childRef.child("commands").addValueEventListener(object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val lockScreen = snapshot.child("lockScreen").getValue(Boolean::class.java) ?: false
+                val unlockTs = snapshot.child("unlockScreenRequested").getValue(Long::class.java) ?: 0L
+                val unlockPin = snapshot.child("unlockPinValue").getValue(String::class.java) ?: ""
                 val kioskFreeze = snapshot.child("kioskFreeze").getValue(Boolean::class.java) ?: false
+                val kioskMsg = snapshot.child("kioskMessage").getValue(String::class.java)
+                    ?: "Device is locked by your Parent. Complete your tasks to unlock."
                 val playSiren = snapshot.child("playSiren").getValue(Boolean::class.java) ?: false
                 val wifiDisabled = snapshot.child("wifiDisabled").getValue(Boolean::class.java) ?: false
+                val mobileDataDisabled = snapshot.child("mobileDataDisabled").getValue(Boolean::class.java) ?: false
                 val rebootTs = snapshot.child("rebootRequested").getValue(Long::class.java) ?: 0L
                 val shutdownTs = snapshot.child("shutdownRequested").getValue(Long::class.java) ?: 0L
 
+                val pinActionTs = snapshot.child("pinActionRequested").getValue(Long::class.java) ?: 0L
+                val pinActionType = snapshot.child("pinActionType").getValue(String::class.java) ?: ""
+                val newPinVal = snapshot.child("newPinValue").getValue(String::class.java) ?: ""
+                val oldPinVal = snapshot.child("oldPinValue").getValue(String::class.java) ?: ""
+
+                val appActionTs = snapshot.child("appActionRequested").getValue(Long::class.java) ?: 0L
+                val appActionType = snapshot.child("appActionType").getValue(String::class.java) ?: ""
+                val appActionPkg = snapshot.child("appActionPackage").getValue(String::class.java) ?: ""
+
+                val gpsRefreshTs = snapshot.child("gpsRefreshRequested").getValue(Long::class.java) ?: 0L
+                val snapshotTs = snapshot.child("snapshotRequested").getValue(Long::class.java) ?: 0L
+
                 PolicyStateHolder.kioskFreezeActive = kioskFreeze
+                PolicyStateHolder.kioskMessage = kioskMsg
+                PermanentKioskOverlayManager.syncWithPolicy(this@ChildGuardService)
 
                 if (lockScreen) {
                     lockPhoneNow()
@@ -193,10 +233,16 @@ class ChildGuardService : Service() {
                     ackCommand(childRef, "Screen Locked")
                 }
 
+                if (unlockTs > 0L && unlockTs != lastHandledUnlockTs) {
+                    lastHandledUnlockTs = unlockTs
+                    unlockPhoneNow(unlockPin)
+                    ackCommand(childRef, "Screen Unlocked")
+                }
+
                 if (kioskFreeze) {
                     val intent = Intent(this@ChildGuardService, LockOverlayActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        putExtra("reason", "Phone is frozen in Kiosk Mode by your Parent.")
+                        putExtra("reason", kioskMsg)
                     }
                     startActivity(intent)
                     ackCommand(childRef, "Kiosk Freeze ON")
@@ -206,6 +252,60 @@ class ChildGuardService : Service() {
 
                 if (ShizukuController.hasShizukuPermission()) {
                     ShizukuController.setWifiEnabled(!wifiDisabled)
+                    ShizukuController.setMobileDataEnabled(!mobileDataDisabled)
+                }
+
+                if (pinActionTs > 0L && pinActionTs != lastHandledPinTs) {
+                    lastHandledPinTs = pinActionTs
+                    when (pinActionType) {
+                        "SET_DEVICE_PIN" -> {
+                            val (ok, err) = ShizukuController.setDeviceLockPin(newPinVal, oldPinVal)
+                            ackCommand(childRef, if (ok) "Device PIN Updated" else "PIN Set Failed: $err")
+                        }
+                        "CLEAR_DEVICE_PIN" -> {
+                            val (ok, err) = ShizukuController.clearDeviceLockPin(oldPinVal)
+                            ackCommand(childRef, if (ok) "Device PIN Cleared" else "PIN Clear Failed: $err")
+                        }
+                        "RESET_APP_PIN" -> {
+                            if (newPinVal.isNotBlank()) prefs.setAppPin(newPinVal) else prefs.clearPin()
+                            ackCommand(childRef, "SafeOrbit App PIN Reset")
+                        }
+                    }
+                }
+
+                if (appActionTs > 0L && appActionTs != lastHandledAppActionTs && appActionPkg.isNotBlank()) {
+                    lastHandledAppActionTs = appActionTs
+                    if (appActionType == "FORCE_STOP") {
+                        ShizukuController.forceStopApp(appActionPkg)
+                        ackCommand(childRef, "Force Stopped $appActionPkg")
+                    } else if (appActionType == "UNINSTALL") {
+                        ShizukuController.uninstallAppForUser(appActionPkg)
+                        ackCommand(childRef, "Uninstalled $appActionPkg")
+                    }
+                }
+
+                if (gpsRefreshTs > 0L && gpsRefreshTs != lastHandledGpsRefreshTs) {
+                    lastHandledGpsRefreshTs = gpsRefreshTs
+                    ensureLocationUpdatesStarted(forceSingleFix = true)
+                    ackCommand(childRef, "Fresh GPS Requested")
+                }
+
+                if (snapshotTs > 0L && snapshotTs != lastHandledSnapshotTs) {
+                    lastHandledSnapshotTs = snapshotTs
+                    serviceScope.launch {
+                        val b64 = ShizukuController.captureScreenBase64(this@ChildGuardService)
+                        if (b64 != null) {
+                            childRef.updateChildren(
+                                mapOf(
+                                    "lastSnapshotBase64" to b64,
+                                    "lastSnapshotAt" to System.currentTimeMillis()
+                                )
+                            )
+                            ackCommand(childRef, "Screen Snapshot Captured")
+                        } else {
+                            ackCommand(childRef, "Snapshot Failed (Enable Shizuku)")
+                        }
+                    }
                 }
 
                 if (rebootTs > 0L && rebootTs != lastHandledRebootTs) {
@@ -224,7 +324,6 @@ class ChildGuardService : Service() {
             override fun onCancelled(error: DatabaseError) {}
         })
 
-        // Listen for App block & daily limit rules
         childRef.child("installedApps").addValueEventListener(object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val map = mutableMapOf<String, AppRule>()
@@ -235,9 +334,7 @@ class ChildGuardService : Service() {
                     val limit = appSnap.child("dailyLimitMinutes").getValue(Int::class.java) ?: 0
                     val used = appSnap.child("usedTodayMinutes").getValue(Int::class.java) ?: 0
 
-                    val rule = AppRule(pkg, name, blocked, limit, used)
-                    map[pkg] = rule
-
+                    map[pkg] = AppRule(pkg, name, blocked, limit, used)
                     if (ShizukuController.hasShizukuPermission()) {
                         ShizukuController.setAppSuspended(pkg, blocked)
                     }
@@ -248,7 +345,6 @@ class ChildGuardService : Service() {
             override fun onCancelled(error: DatabaseError) {}
         })
 
-        // Listen for Study / Bedtime Schedule
         childRef.child("schedule").addValueEventListener(object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 PolicyStateHolder.scheduleEnabled = snapshot.child("enabled").getValue(Boolean::class.java) ?: false
@@ -272,6 +368,20 @@ class ChildGuardService : Service() {
         } else if (ShizukuController.hasShizukuPermission()) {
             ShizukuController.lockDeviceNow()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun unlockPhoneNow(pin: String) {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wl = pm.newWakeLock(
+                PowerManager.FULL_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.ON_AFTER_RELEASE,
+                "safeorbit:unlock_wakelock"
+            )
+            wl.acquire(5000L)
+        } catch (_: Throwable) {
+        }
+        ShizukuController.unlockDeviceNow(pin)
     }
 
     private fun handleSiren(play: Boolean) {
@@ -305,6 +415,7 @@ class ChildGuardService : Service() {
                 try {
                     withContext(Dispatchers.Main) {
                         ensureLocationUpdatesStarted()
+                        PermanentKioskOverlayManager.syncWithPolicy(this@ChildGuardService)
                     }
                     val parentUid = prefs.getBoundParentUid()
                     if (!parentUid.isNullOrEmpty() && attachedParentUid != parentUid) {

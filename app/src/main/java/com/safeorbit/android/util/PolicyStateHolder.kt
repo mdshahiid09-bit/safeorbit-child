@@ -13,6 +13,9 @@ object PolicyStateHolder {
     var kioskFreezeActive: Boolean = false
 
     @Volatile
+    var kioskMessage: String = "Device is locked by your Parent. Complete your tasks to unlock."
+
+    @Volatile
     var appRules: Map<String, AppRule> = emptyMap()
 
     @Volatile

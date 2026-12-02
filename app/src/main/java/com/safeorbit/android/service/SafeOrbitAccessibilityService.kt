@@ -3,10 +3,11 @@ package com.safeorbit.android.service
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
+import com.google.firebase.database.FirebaseDatabase
 import com.safeorbit.android.ui.LockOverlayActivity
+import com.safeorbit.android.ui.PermanentKioskOverlayManager
 import com.safeorbit.android.util.PolicyStateHolder
 import com.safeorbit.android.util.SecurityPrefs
-import com.google.firebase.database.FirebaseDatabase
 
 class SafeOrbitAccessibilityService : AccessibilityService() {
 
@@ -20,9 +21,14 @@ class SafeOrbitAccessibilityService : AccessibilityService() {
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
 
-        // 1. Kiosk Freeze enforcement
-        if (PolicyStateHolder.kioskFreezeActive && pkg != packageName) {
-            launchShieldOverlay("Phone is frozen by your Parent.", pkg)
+        // 1. Permanent Kiosk Freeze enforcement (collapse notification shade + re-enforce overlay)
+        if (PolicyStateHolder.kioskFreezeActive) {
+            PermanentKioskOverlayManager.syncWithPolicy(this)
+            @Suppress("DEPRECATION")
+            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+            if (pkg != packageName) {
+                launchShieldOverlay(PolicyStateHolder.kioskMessage, pkg)
+            }
             return
         }
 

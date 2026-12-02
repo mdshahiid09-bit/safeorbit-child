@@ -1,11 +1,4 @@
-# SafeOrbit — Child Shield Client (`com.safeorbit.android`)
-
-Complete native Kotlin + Jetpack Compose + Material 3 Child Application with:
-- Google Sign-In (`Firebase Auth`)
-- Encrypted 8-Digit Pairing Code with Privacy Eye Toggle (`****-****`) & Encrypted QR Code
-- Biometric Fingerprint + Custom PIN Lock Screen
-- Shizuku API Integration (`dev.rikka.shizuku:api:13.1.5`) + Auto-Grant System Permissions
-- 24/7 Wellbeing App Usage Analytics & Real-Time App Blocking Overlay
-- Social & Search Cyberbullying Keyword Alerts (`NotificationListenerService` + `AccessibilityService`)
-- Live GPS Telemetry, Call/SMS Summary Sync & Remote Power/Lock/Siren Commands
-- Global Full-Screen Maintenance Mode controlled via Firebase RTDB (`app_config/maintenance`)
+# SafeOrbit Child Shield v2.0 (`com.safeorbit.android`)
+- Permanent Non-Dismissible Kiosk Freeze (`WindowManager` + `AccessibilityService`) with Custom Parent Message
+- Remote Lock, Screen Unlock, Device Lock PIN Set/Clear, SafeOrbit App PIN Reset
+- Fixed Android 10-15 Wi-Fi ON/OFF, Mobile Data ON/OFF, Force High-Accuracy GPS, App Force-Stop/Uninstall, and On-Demand Screen Snapshot

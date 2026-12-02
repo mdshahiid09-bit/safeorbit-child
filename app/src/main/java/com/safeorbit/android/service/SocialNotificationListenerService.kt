@@ -2,8 +2,8 @@ package com.safeorbit.android.service
 
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import com.safeorbit.android.util.SecurityPrefs
 import com.google.firebase.database.FirebaseDatabase
+import com.safeorbit.android.util.SecurityPrefs
 
 class SocialNotificationListenerService : NotificationListenerService() {
 
