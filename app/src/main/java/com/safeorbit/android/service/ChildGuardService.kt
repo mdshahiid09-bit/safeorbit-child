@@ -196,8 +196,18 @@ class ChildGuardService : Service() {
     private fun attachParentListeners(parentUid: String, deviceId: String) {
         attachedParentUid = parentUid
         val childRef = db.child("parents").child(parentUid).child("children").child(deviceId)
-        childRef.child("online").onDisconnect().setValue(false)
-        childRef.child("online").setValue(true)
+        db.child(".info/connected").addValueEventListener(object : ValueEventListener {
+            override fun onDataChange(snap: DataSnapshot) {
+                val connected = snap.getValue(Boolean::class.java) ?: false
+                if (connected) {
+                    childRef.child("online").onDisconnect().setValue(false)
+                    childRef.child("lastSeen").onDisconnect().setValue(ServerValue.TIMESTAMP)
+                    childRef.child("online").setValue(true)
+                    childRef.child("lastSeen").setValue(ServerValue.TIMESTAMP)
+                }
+            }
+            override fun onCancelled(error: DatabaseError) {}
+        })
 
         childRef.child("commands").addValueEventListener(object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
