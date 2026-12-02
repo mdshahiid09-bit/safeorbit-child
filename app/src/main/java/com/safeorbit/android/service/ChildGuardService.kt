@@ -8,12 +8,15 @@ import android.app.NotificationManager
 import android.app.Service
 import android.app.admin.DevicePolicyManager
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.location.Geocoder
 import android.location.Location
 import android.media.AudioManager
@@ -25,6 +28,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.CallLog
+import android.provider.Settings
 import android.provider.Telephony
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -33,6 +37,7 @@ import com.google.android.gms.location.*
 import com.google.firebase.database.*
 import com.safeorbit.android.admin.SafeOrbitDeviceAdminReceiver
 import com.safeorbit.android.shizuku.ShizukuController
+import com.safeorbit.android.ui.InstantPopupManager
 import com.safeorbit.android.ui.LockOverlayActivity
 import com.safeorbit.android.ui.PermanentKioskOverlayManager
 import com.safeorbit.android.util.AppRule
@@ -48,6 +53,7 @@ class ChildGuardService : Service() {
     private val db = FirebaseDatabase.getInstance().reference
     private lateinit var fusedLocationClient: FusedLocationProviderClient
     private var sirenRingtone: Ringtone? = null
+    private var strobeJob: Job? = null
 
     private var lastHandledRebootTs = 0L
     private var lastHandledShutdownTs = 0L
@@ -56,17 +62,60 @@ class ChildGuardService : Service() {
     private var lastHandledAppActionTs = 0L
     private var lastHandledGpsRefreshTs = 0L
     private var lastHandledSnapshotTs = 0L
+    private var lastHandledBrightnessTs = 0L
+    private var lastHandledSilentToRingTs = 0L
+    private var lastHandledPopupTs = 0L
+
     private var lastWifiDisabled: Boolean? = null
     private var lastMobileDataDisabled: Boolean? = null
+    private var lastMediaMuted: Boolean? = null
+    private var lastDndEnabled: Boolean? = null
+    private var lastPrivateDnsBlocked: Boolean? = null
+    private var lastFlashlightMode: String? = null
 
     private var attachedParentUid: String? = null
     private var locationStarted = false
+
+    private val airplaneModeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != Intent.ACTION_AIRPLANE_MODE_CHANGED) return
+            if (!PolicyStateHolder.airplaneAntiTamperEnabled) return
+            val isOn = Settings.Global.getInt(contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+            if (isOn) {
+                serviceScope.launch {
+                    if (ShizukuController.hasShizukuPermission()) {
+                        ShizukuController.disableAirplaneMode()
+                        val parentUid = prefs.getBoundParentUid() ?: return@launch
+                        val deviceId = prefs.getDeviceId()
+                        val childRef = db.child("parents").child(parentUid).child("children").child(deviceId)
+                        ackCommand(childRef, "Airplane Mode Blocked")
+                        childRef.child("activityLogs").push().setValue(
+                            mapOf(
+                                "timestamp" to System.currentTimeMillis(),
+                                "title" to "Tamper Alert: Airplane Mode",
+                                "detail" to "Child turned Airplane Mode ON; SafeOrbit disabled it automatically."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         prefs = SecurityPrefs(this)
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         startForegroundNotification()
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                airplaneModeReceiver,
+                IntentFilter(Intent.ACTION_AIRPLANE_MODE_CHANGED),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        } catch (_: Throwable) {
+        }
         ensureLocationUpdatesStarted()
         watchBindingAndAttachListeners()
         startPeriodicTelemetryLoop()
@@ -196,6 +245,7 @@ class ChildGuardService : Service() {
     private fun attachParentListeners(parentUid: String, deviceId: String) {
         attachedParentUid = parentUid
         val childRef = db.child("parents").child(parentUid).child("children").child(deviceId)
+
         db.child(".info/connected").addValueEventListener(object : ValueEventListener {
             override fun onDataChange(snap: DataSnapshot) {
                 val connected = snap.getValue(Boolean::class.java) ?: false
@@ -234,9 +284,26 @@ class ChildGuardService : Service() {
 
                 val gpsRefreshTs = snapshot.child("gpsRefreshRequested").getValue(Long::class.java) ?: 0L
                 val snapshotTs = snapshot.child("snapshotRequested").getValue(Long::class.java) ?: 0L
+                val mediaMuted = snapshot.child("mediaMuted").getValue(Boolean::class.java) ?: false
+                val studyDndEnabled = snapshot.child("studyDndEnabled").getValue(Boolean::class.java) ?: false
+                val brightnessLevel = snapshot.child("brightnessLevel").getValue(Int::class.java) ?: -1
+                val brightnessTs = snapshot.child("brightnessRequested").getValue(Long::class.java) ?: 0L
+
+                // v3.0 Commands
+                val flashlightMode = snapshot.child("flashlightMode").getValue(String::class.java) ?: "OFF"
+                val silentToRingTs = snapshot.child("silentToRingRequested").getValue(Long::class.java) ?: 0L
+                val popupTs = snapshot.child("popupMessageRequested").getValue(Long::class.java) ?: 0L
+                val popupText = snapshot.child("popupMessageText").getValue(String::class.java) ?: ""
+                val privateDnsBlocked = snapshot.child("privateDnsBlocked").getValue(Boolean::class.java) ?: false
+                val notifMirror = snapshot.child("notificationMirrorEnabled").getValue(Boolean::class.java) ?: false
+                val antiTamper = snapshot.child("antiTamperEnabled").getValue(Boolean::class.java) ?: true
+                val airplaneAntiTamper = snapshot.child("airplaneAntiTamperEnabled").getValue(Boolean::class.java) ?: false
 
                 PolicyStateHolder.kioskFreezeActive = kioskFreeze
                 PolicyStateHolder.kioskMessage = kioskMsg
+                PolicyStateHolder.notificationMirrorEnabled = notifMirror
+                PolicyStateHolder.antiTamperEnabled = antiTamper
+                PolicyStateHolder.airplaneAntiTamperEnabled = airplaneAntiTamper
                 PermanentKioskOverlayManager.syncWithPolicy(this@ChildGuardService)
 
                 if (lockScreen) {
@@ -261,6 +328,77 @@ class ChildGuardService : Service() {
                 }
 
                 handleSiren(playSiren)
+
+                if (lastFlashlightMode != flashlightMode) {
+                    lastFlashlightMode = flashlightMode
+                    handleFlashlightMode(flashlightMode, childRef)
+                }
+
+                if (silentToRingTs > 0L && silentToRingTs != lastHandledSilentToRingTs) {
+                    lastHandledSilentToRingTs = silentToRingTs
+                    serviceScope.launch {
+                        forceRingModeNow()
+                        ackCommand(childRef, "Ring Mode Full Volume ON")
+                    }
+                }
+
+                if (popupTs > 0L && popupTs != lastHandledPopupTs && popupText.isNotBlank()) {
+                    lastHandledPopupTs = popupTs
+                    InstantPopupManager.show(this@ChildGuardService, popupText)
+                    ackCommand(childRef, "Popup Delivered")
+                }
+
+                if (lastPrivateDnsBlocked != privateDnsBlocked) {
+                    lastPrivateDnsBlocked = privateDnsBlocked
+                    serviceScope.launch {
+                        if (ShizukuController.hasShizukuPermission()) {
+                            ShizukuController.setPrivateDnsFamilyBlock(privateDnsBlocked)
+                            ackCommand(childRef, if (privateDnsBlocked) "Family Private DNS ON" else "Private DNS Reset")
+                        } else {
+                            ackCommand(childRef, "DNS Block Failed (Enable Shizuku)")
+                        }
+                    }
+                }
+
+                if (lastMediaMuted != mediaMuted) {
+                    lastMediaMuted = mediaMuted
+                    try {
+                        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                        if (mediaMuted) {
+                            am.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                        } else {
+                            val half = (am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 2).coerceAtLeast(1)
+                            am.setStreamVolume(AudioManager.STREAM_MUSIC, half, 0)
+                        }
+                    } catch (_: Throwable) {}
+                    serviceScope.launch {
+                        if (ShizukuController.hasShizukuPermission()) {
+                            ShizukuController.setMediaMute(mediaMuted)
+                        }
+                        ackCommand(childRef, if (mediaMuted) "Media Muted" else "Media Unmuted")
+                    }
+                }
+
+                if (lastDndEnabled != studyDndEnabled) {
+                    lastDndEnabled = studyDndEnabled
+                    serviceScope.launch {
+                        if (ShizukuController.hasShizukuPermission()) {
+                            ShizukuController.setStudyDndEnabled(studyDndEnabled)
+                            ackCommand(childRef, if (studyDndEnabled) "Study DND ON" else "Study DND OFF")
+                        }
+                    }
+                }
+
+                if (brightnessTs > 0L && brightnessTs != lastHandledBrightnessTs && brightnessLevel >= 0) {
+                    lastHandledBrightnessTs = brightnessTs
+                    serviceScope.launch {
+                        if (ShizukuController.hasShizukuPermission()) {
+                            ShizukuController.setScreenBrightness(brightnessLevel)
+                            val pct = (brightnessLevel * 100) / 255
+                            ackCommand(childRef, "Brightness set to $pct%")
+                        }
+                    }
+                }
 
                 if (lastWifiDisabled != wifiDisabled) {
                     lastWifiDisabled = wifiDisabled
@@ -308,12 +446,14 @@ class ChildGuardService : Service() {
 
                 if (appActionTs > 0L && appActionTs != lastHandledAppActionTs && appActionPkg.isNotBlank()) {
                     lastHandledAppActionTs = appActionTs
-                    if (appActionType == "FORCE_STOP") {
-                        ShizukuController.forceStopApp(appActionPkg)
-                        ackCommand(childRef, "Force Stopped $appActionPkg")
-                    } else if (appActionType == "UNINSTALL") {
-                        ShizukuController.uninstallAppForUser(appActionPkg)
-                        ackCommand(childRef, "Uninstalled $appActionPkg")
+                    serviceScope.launch {
+                        if (appActionType == "FORCE_STOP") {
+                            ShizukuController.forceStopApp(appActionPkg)
+                            ackCommand(childRef, "Force Stopped $appActionPkg")
+                        } else if (appActionType == "UNINSTALL") {
+                            ShizukuController.uninstallAppForUser(appActionPkg)
+                            ackCommand(childRef, "Uninstalled $appActionPkg")
+                        }
                     }
                 }
 
@@ -344,13 +484,13 @@ class ChildGuardService : Service() {
                 if (rebootTs > 0L && rebootTs != lastHandledRebootTs) {
                     lastHandledRebootTs = rebootTs
                     ackCommand(childRef, "Rebooting...")
-                    ShizukuController.rebootDeviceNow()
+                    serviceScope.launch { ShizukuController.rebootDeviceNow() }
                 }
 
                 if (shutdownTs > 0L && shutdownTs != lastHandledShutdownTs) {
                     lastHandledShutdownTs = shutdownTs
                     ackCommand(childRef, "Shutting down...")
-                    ShizukuController.shutdownDeviceNow()
+                    serviceScope.launch { ShizukuController.shutdownDeviceNow() }
                 }
             }
 
@@ -369,7 +509,7 @@ class ChildGuardService : Service() {
 
                     map[pkg] = AppRule(pkg, name, blocked, limit, used)
                     if (ShizukuController.hasShizukuPermission()) {
-                        ShizukuController.setAppSuspended(pkg, blocked)
+                        serviceScope.launch { ShizukuController.setAppSuspended(pkg, blocked) }
                     }
                 }
                 PolicyStateHolder.appRules = map
@@ -393,13 +533,88 @@ class ChildGuardService : Service() {
         })
     }
 
+    private fun findBackCameraWithFlash(): String? {
+        return try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            cm.cameraIdList.firstOrNull { id ->
+                val chars = cm.getCameraCharacteristics(id)
+                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                val facing = chars.get(CameraCharacteristics.LENS_FACING)
+                hasFlash && facing == CameraCharacteristics.LENS_FACING_BACK
+            } ?: cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun handleFlashlightMode(mode: String, childRef: DatabaseReference) {
+        strobeJob?.cancel()
+        strobeJob = null
+        val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val camId = findBackCameraWithFlash() ?: return
+
+        try {
+            when (mode) {
+                "ON" -> {
+                    cm.setTorchMode(camId, true)
+                    ackCommand(childRef, "Flashlight ON")
+                }
+                "STROBE" -> {
+                    ackCommand(childRef, "Flashlight Strobe ON")
+                    strobeJob = serviceScope.launch {
+                        var state = false
+                        while (isActive) {
+                            state = !state
+                            try {
+                                cm.setTorchMode(camId, state)
+                            } catch (_: Throwable) {
+                                break
+                            }
+                            delay(280L)
+                        }
+                        try {
+                            cm.setTorchMode(camId, false)
+                        } catch (_: Throwable) {}
+                    }
+                }
+                else -> {
+                    cm.setTorchMode(camId, false)
+                    ackCommand(childRef, "Flashlight OFF")
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun forceRingModeNow() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.ringerMode = AudioManager.RINGER_MODE_NORMAL
+            val maxRing = am.getStreamMaxVolume(AudioManager.STREAM_RING)
+            val maxNotif = am.getStreamMaxVolume(AudioManager.STREAM_NOTIFICATION)
+            am.setStreamVolume(AudioManager.STREAM_RING, maxRing, 0)
+            am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, maxNotif, 0)
+        } catch (_: Throwable) {
+        }
+        if (ShizukuController.hasShizukuPermission()) {
+            ShizukuController.forceNormalRingMode()
+        }
+        try {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            RingtoneManager.getRingtone(this, uri)?.play()
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun lockPhoneNow() {
         val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
         val admin = ComponentName(this, SafeOrbitDeviceAdminReceiver::class.java)
         if (dpm.isAdminActive(admin)) {
             dpm.lockNow()
         } else if (ShizukuController.hasShizukuPermission()) {
-            ShizukuController.lockDeviceNow()
+            serviceScope.launch { ShizukuController.lockDeviceNow() }
         }
     }
 
@@ -414,7 +629,7 @@ class ChildGuardService : Service() {
             wl.acquire(5000L)
         } catch (_: Throwable) {
         }
-        ShizukuController.unlockDeviceNow(pin)
+        serviceScope.launch { ShizukuController.unlockDeviceNow(pin) }
     }
 
     private fun handleSiren(play: Boolean) {
@@ -604,6 +819,11 @@ class ChildGuardService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        strobeJob?.cancel()
+        try {
+            unregisterReceiver(airplaneModeReceiver)
+        } catch (_: Throwable) {
+        }
         serviceScope.cancel()
         super.onDestroy()
     }

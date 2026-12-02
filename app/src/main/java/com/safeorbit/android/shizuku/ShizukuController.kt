@@ -188,6 +188,22 @@ object ShizukuController {
         runShellCommand(if (enabled) "cmd notification set_dnd priority" else "cmd notification set_dnd off")
     }
 
+    fun setPrivateDnsFamilyBlock(enabled: Boolean): Pair<Boolean, String> {
+        return if (enabled) {
+            runShellCommand("settings put global private_dns_mode hostname; settings put global private_dns_specifier family.adguard-dns.com")
+        } else {
+            runShellCommand("settings put global private_dns_mode opportunistic")
+        }
+    }
+
+    fun forceNormalRingMode(): Pair<Boolean, String> {
+        return runShellCommand("cmd notification set_dnd off; cmd audio set-ringer-mode NORMAL; cmd media_session volume --stream 2 --set 15")
+    }
+
+    fun disableAirplaneMode(): Pair<Boolean, String> {
+        return runShellCommand("cmd connectivity airplane-mode disable; settings put global airplane_mode_on 0; am broadcast -a android.intent.action.AIRPLANE_MODE --ez state false")
+    }
+
     fun captureScreenBase64(context: Context): String? {
         if (!hasShizukuPermission()) return null
         return try {

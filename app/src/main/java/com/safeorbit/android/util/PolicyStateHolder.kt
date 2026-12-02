@@ -27,6 +27,15 @@ object PolicyStateHolder {
     @Volatile
     var scheduleEndMinutes: Int = 7 * 60
 
+    @Volatile
+    var notificationMirrorEnabled: Boolean = false
+
+    @Volatile
+    var antiTamperEnabled: Boolean = true
+
+    @Volatile
+    var airplaneAntiTamperEnabled: Boolean = false
+
     fun isPackageBlockedNow(packageName: String): Pair<Boolean, String> {
         if (packageName == "com.safeorbit.android" || packageName.contains("launcher") || packageName.contains("systemui")) {
             return Pair(false, "")
