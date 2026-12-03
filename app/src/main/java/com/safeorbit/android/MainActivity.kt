@@ -61,6 +61,8 @@ class MainActivity : FragmentActivity() {
             SafeOrbitTheme {
                 SafeOrbitAppRoot()
             }
+        
+            }
         }
     }
 
