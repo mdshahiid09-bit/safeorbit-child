@@ -167,17 +167,21 @@ class ChildGuardService : Service() {
             .build()
 
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 ServiceCompat.startForeground(
                     this,
                     101,
                     notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 )
             } else {
                 startForeground(101, notification)
             }
         } catch (_: Throwable) {
+            try {
+                startForeground(101, notification)
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -770,7 +774,7 @@ class ChildGuardService : Service() {
             while (isActive) {
                 try {
                     withContext(Dispatchers.Main) {
-                        ensureLocationUpdatesStarted()
+                        if (!locationStarted) ensureLocationUpdatesStarted()
                         PermanentKioskOverlayManager.syncWithPolicy(this@ChildGuardService)
                     }
                     val parentUid = prefs.getBoundParentUid()
@@ -783,7 +787,7 @@ class ChildGuardService : Service() {
                     syncDeviceTelemetry()
                 } catch (_: Exception) {
                 }
-                delay(15_000L)
+                delay(45_000L)
             }
         }
     }

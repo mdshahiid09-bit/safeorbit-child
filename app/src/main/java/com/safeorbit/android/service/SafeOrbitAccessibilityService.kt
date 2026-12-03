@@ -2,6 +2,7 @@ package com.safeorbit.android.service
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import androidx.core.content.ContextCompat
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.google.firebase.database.FirebaseDatabase
@@ -16,13 +17,30 @@ class SafeOrbitAccessibilityService : AccessibilityService() {
     private var lastTamperTime = 0L
     private var lastReportedPkg = ""
     private var lastReportedPkgAt = 0L
+    private var lastServiceKeepAliveAt = 0L
 
     private val flaggedKeywords = listOf(
         "suicide", "self harm", "kill myself", "bully", "hate you",
         "porn", "xxx", "nude", "drugs", "weed", "gambling", "betting"
     )
 
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        reviveGuardService()
+    }
+
+    private fun reviveGuardService() {
+        val now = System.currentTimeMillis()
+        if (now - lastServiceKeepAliveAt < 60_000L) return
+        lastServiceKeepAliveAt = now
+        try {
+            ContextCompat.startForegroundService(this, Intent(this, ChildGuardService::class.java))
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        reviveGuardService()
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return
 
