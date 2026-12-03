@@ -86,6 +86,8 @@ object ShizukuController {
             "appops set $pkg SYSTEM_ALERT_WINDOW allow",
             "appops set $pkg ACCESS_RESTRICTED_SETTINGS allow",
             "dumpsys deviceidle whitelist +$pkg",
+            "appops set $pkg RUN_IN_BACKGROUND allow",
+            "appops set $pkg RUN_ANY_IN_BACKGROUND allow",
             "settings put secure location_mode 3"
         )
         for (cmd in appOpsCommands) {

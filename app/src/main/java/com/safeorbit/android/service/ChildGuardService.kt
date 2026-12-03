@@ -25,6 +25,12 @@ import android.media.RingtoneManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.net.NetworkRequest
+import android.net.Network
+import android.net.ConnectivityManager
+import android.app.PendingIntent
+import android.app.AlarmManager
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.CallLog
@@ -75,6 +81,7 @@ class ChildGuardService : Service() {
 
     private var attachedParentUid: String? = null
     private var locationStarted = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val airplaneModeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -118,6 +125,8 @@ class ChildGuardService : Service() {
         }
         ensureLocationUpdatesStarted()
         watchBindingAndAttachListeners()
+        GuardWatchdogWorker.schedule(this)
+        registerNetworkReconnectCallback()
         startPeriodicTelemetryLoop()
     }
 
@@ -259,6 +268,7 @@ class ChildGuardService : Service() {
             override fun onCancelled(error: DatabaseError) {}
         })
 
+        childRef.child("commands").keepSynced(true)
         childRef.child("commands").addValueEventListener(object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val lockScreen = snapshot.child("lockScreen").getValue(Boolean::class.java) ?: false
@@ -671,6 +681,7 @@ class ChildGuardService : Service() {
                             attachParentListeners(parentUid, prefs.getDeviceId())
                         }
                     }
+                    FirebaseDatabase.getInstance().goOnline()
                     syncDeviceTelemetry()
                 } catch (_: Exception) {
                 }
@@ -818,6 +829,51 @@ class ChildGuardService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun registerNetworkReconnectCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    try {
+                        FirebaseDatabase.getInstance().goOnline()
+                        val parentUid = prefs.getBoundParentUid() ?: return
+                        val childRef = db.child("parents").child(parentUid)
+                            .child("children").child(prefs.getDeviceId())
+                        childRef.child("online").setValue(true)
+                        childRef.child("lastSeen").setValue(System.currentTimeMillis())
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            val req = NetworkRequest.Builder().build()
+            cm.registerNetworkCallback(req, callback)
+            networkCallback = callback
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun scheduleImmediateRestart() {
+        try {
+            val restartIntent = Intent(applicationContext, KeepAliveReceiver::class.java).apply {
+                action = "com.safeorbit.android.RESTART_GUARD"
+            }
+            val pending = PendingIntent.getBroadcast(
+                applicationContext,
+                909,
+                restartIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 2000L, pending)
+        } catch (_: Throwable) {
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        scheduleImmediateRestart()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         strobeJob?.cancel()
         try {
@@ -825,6 +881,15 @@ class ChildGuardService : Service() {
         } catch (_: Throwable) {
         }
         serviceScope.cancel()
+        try {
+            networkCallback?.let {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(it)
+            }
+        } catch (_: Throwable) {}
+        if (!prefs.getBoundParentUid().isNullOrEmpty()) {
+            scheduleImmediateRestart()
+        }
         super.onDestroy()
     }
 }
