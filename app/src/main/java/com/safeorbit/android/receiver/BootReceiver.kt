@@ -5,14 +5,25 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.safeorbit.android.service.ChildGuardService
+import com.safeorbit.android.service.GuardWatchdogWorker
+import com.safeorbit.android.service.KeepAliveReceiver
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED ||
-            intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED
+        val action = intent.action ?: return
+        if (action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+            action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            action == "android.intent.action.QUICKBOOT_POWERON"
         ) {
-            val serviceIntent = Intent(context, ChildGuardService::class.java)
-            ContextCompat.startForegroundService(context, serviceIntent)
+            try {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, ChildGuardService::class.java)
+                )
+            } catch (_: Throwable) {}
+            KeepAliveReceiver.scheduleNextHeartbeat(context)
+            GuardWatchdogWorker.schedule(context)
         }
     }
 }
