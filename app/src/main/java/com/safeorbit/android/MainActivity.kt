@@ -30,6 +30,8 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.safeorbit.android.service.ChildGuardService
 import com.safeorbit.android.ui.screens.*
 import com.safeorbit.android.ui.theme.SafeOrbitTheme
+import com.safeorbit.android.update.GitHubAppUpdater
+import com.safeorbit.android.update.ReleaseUpdateInfo
 import com.safeorbit.android.viewmodel.ChildViewModel
 import rikka.shizuku.Shizuku
 
@@ -86,6 +88,16 @@ fun SafeOrbitAppRoot(vm: ChildViewModel = viewModel()) {
     var unlocked by remember { mutableStateOf(!vm.prefs.hasPinSet()) }
     var authLoading by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
+
+    var forcedUpdate by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    LaunchedEffect(Unit) {
+        forcedUpdate = GitHubAppUpdater.checkForUpdate(context)
+    }
+
+    forcedUpdate?.let { update ->
+        ForceUpdateScreen(updateInfo = update)
+        return
+    }
 
     if (maintenance.enabled) {
         FullScreenMaintenanceOverlay(maintenance)
