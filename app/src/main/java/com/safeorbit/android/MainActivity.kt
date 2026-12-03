@@ -57,6 +57,7 @@ class MainActivity : FragmentActivity() {
         }
 
         setContent {
+            com.safeorbit.android.ui.SafeOrbitSplashWrapper {
             SafeOrbitTheme {
                 SafeOrbitAppRoot()
             }
@@ -201,6 +202,7 @@ fun SafeOrbitAppRoot(vm: ChildViewModel = viewModel()) {
             composable("permissions") { ChildPermissionsScreen(vm) }
             composable("wellbeing") { ChildWellbeingScreen(vm) }
             composable("security") { ChildSecurityScreen(vm) }
+            }
         }
     }
 }

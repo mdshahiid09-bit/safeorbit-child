@@ -139,17 +139,17 @@ object ShizukuController {
 
     fun setWifiEnabled(enabled: Boolean): Pair<Boolean, String> {
         return if (enabled) {
-            runShellCommand("cmd wifi set-wifi-enabled enabled; svc wifi enable; settings put global wifi_on 1")
+            runShellCommand("svc wifi enable || cmd wifi set-wifi-enabled enabled; settings put global wifi_on 1")
         } else {
-            runShellCommand("cmd wifi set-wifi-enabled disabled; svc wifi disable; settings put global wifi_on 0")
+            runShellCommand("svc wifi disable || cmd wifi set-wifi-enabled disabled; settings put global wifi_on 0")
         }
     }
 
     fun setMobileDataEnabled(enabled: Boolean): Pair<Boolean, String> {
         return if (enabled) {
-            runShellCommand("cmd phone data enable; svc data enable; settings put global mobile_data 1")
+            runShellCommand("svc data enable || cmd phone data enable; settings put global mobile_data 1")
         } else {
-            runShellCommand("cmd phone data disable; svc data disable; settings put global mobile_data 0")
+            runShellCommand("svc data disable || cmd phone data disable; settings put global mobile_data 0")
         }
     }
 
