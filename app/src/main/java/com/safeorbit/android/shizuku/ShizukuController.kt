@@ -75,7 +75,8 @@ object ShizukuController {
             "android.permission.ACCESS_BACKGROUND_LOCATION",
             "android.permission.READ_CALL_LOG",
             "android.permission.READ_SMS",
-            "android.permission.POST_NOTIFICATIONS"
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.RECORD_AUDIO"
         )
         for (perm in runtimePerms) {
             runShellCommand("pm grant $pkg $perm")

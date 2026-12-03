@@ -14,6 +14,8 @@ class SafeOrbitAccessibilityService : AccessibilityService() {
 
     private var lastAlertTime = 0L
     private var lastTamperTime = 0L
+    private var lastReportedPkg = ""
+    private var lastReportedPkgAt = 0L
 
     private val flaggedKeywords = listOf(
         "suicide", "self harm", "kill myself", "bully", "hate you",
@@ -74,8 +76,9 @@ class SafeOrbitAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 3. App Restriction & Daily Limit Check
+        // 3. Real-Time Live Active App Push + App Restriction Check
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            pushLiveActiveApp(pkg)
             val (blocked, reason) = PolicyStateHolder.isPackageBlockedNow(pkg)
             if (blocked) {
                 launchShieldOverlay(reason, pkg)
@@ -105,6 +108,35 @@ class SafeOrbitAccessibilityService : AccessibilityService() {
         for (i in 0 until node.childCount) {
             collectWindowText(node.getChild(i), sb, depth + 1)
         }
+    }
+
+    private fun pushLiveActiveApp(pkg: String) {
+        if (pkg.isBlank() || pkg == "com.android.systemui") return
+        val now = System.currentTimeMillis()
+        if (pkg == lastReportedPkg && (now - lastReportedPkgAt) < 1500L) return
+        lastReportedPkg = pkg
+        lastReportedPkgAt = now
+
+        val prefs = SecurityPrefs(this)
+        val parentUid = prefs.getBoundParentUid() ?: return
+        val deviceId = prefs.getDeviceId()
+        val label = try {
+            val ai = packageManager.getApplicationInfo(pkg, 0)
+            packageManager.getApplicationLabel(ai).toString()
+        } catch (_: Exception) {
+            pkg.substringAfterLast('.')
+        }
+        FirebaseDatabase.getInstance().reference
+            .child("parents").child(parentUid)
+            .child("children").child(deviceId)
+            .updateChildren(
+                mapOf(
+                    "currentApp" to pkg,
+                    "currentAppLabel" to label,
+                    "lastSeen" to now,
+                    "online" to true
+                )
+            )
     }
 
     private fun launchShieldOverlay(reason: String, pkg: String) {

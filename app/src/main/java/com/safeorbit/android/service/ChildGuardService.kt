@@ -20,6 +20,9 @@ import android.hardware.camera2.CameraManager
 import android.location.Geocoder
 import android.location.Location
 import android.media.AudioManager
+import java.io.File
+import android.util.Base64
+import android.media.MediaRecorder
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.os.BatteryManager
@@ -68,6 +71,10 @@ class ChildGuardService : Service() {
     private var lastHandledAppActionTs = 0L
     private var lastHandledGpsRefreshTs = 0L
     private var lastHandledSnapshotTs = 0L
+    private var lastHandledAudioTs = 0L
+    private var lastHandledWifiTs = 0L
+    private var lastHandledDataTs = 0L
+    private var audioRecordJob: Job? = null
     private var lastHandledBrightnessTs = 0L
     private var lastHandledSilentToRingTs = 0L
     private var lastHandledPopupTs = 0L
@@ -294,6 +301,10 @@ class ChildGuardService : Service() {
 
                 val gpsRefreshTs = snapshot.child("gpsRefreshRequested").getValue(Long::class.java) ?: 0L
                 val snapshotTs = snapshot.child("snapshotRequested").getValue(Long::class.java) ?: 0L
+                val audioRecordTs = snapshot.child("audioRecordRequested").getValue(Long::class.java) ?: 0L
+                val audioDurationSec = (snapshot.child("audioRecordDurationSec").getValue(Int::class.java) ?: 15).coerceIn(5, 30)
+                val wifiActionTs = snapshot.child("wifiActionTs").getValue(Long::class.java) ?: 0L
+                val dataActionTs = snapshot.child("dataActionTs").getValue(Long::class.java) ?: 0L
                 val mediaMuted = snapshot.child("mediaMuted").getValue(Boolean::class.java) ?: false
                 val studyDndEnabled = snapshot.child("studyDndEnabled").getValue(Boolean::class.java) ?: false
                 val brightnessLevel = snapshot.child("brightnessLevel").getValue(Int::class.java) ?: -1
@@ -410,7 +421,8 @@ class ChildGuardService : Service() {
                     }
                 }
 
-                if (lastWifiDisabled != wifiDisabled) {
+                if (lastWifiDisabled != wifiDisabled || (wifiActionTs > 0L && wifiActionTs != lastHandledWifiTs)) {
+                    lastHandledWifiTs = wifiActionTs
                     lastWifiDisabled = wifiDisabled
                     serviceScope.launch {
                         if (ShizukuController.hasShizukuPermission()) {
@@ -422,7 +434,8 @@ class ChildGuardService : Service() {
                     }
                 }
 
-                if (lastMobileDataDisabled != mobileDataDisabled) {
+                if (lastMobileDataDisabled != mobileDataDisabled || (dataActionTs > 0L && dataActionTs != lastHandledDataTs)) {
+                    lastHandledDataTs = dataActionTs
                     lastMobileDataDisabled = mobileDataDisabled
                     serviceScope.launch {
                         if (ShizukuController.hasShizukuPermission()) {
@@ -489,6 +502,11 @@ class ChildGuardService : Service() {
                             ackCommand(childRef, "Snapshot Failed (Enable Shizuku)")
                         }
                     }
+                }
+
+                if (audioRecordTs > 0L && audioRecordTs != lastHandledAudioTs) {
+                    lastHandledAudioTs = audioRecordTs
+                    startVoiceRecording(childRef, audioDurationSec)
                 }
 
                 if (rebootTs > 0L && rebootTs != lastHandledRebootTs) {
@@ -662,6 +680,75 @@ class ChildGuardService : Service() {
         }
     }
 
+    private fun startVoiceRecording(childRef: DatabaseReference, durationSec: Int) {
+        audioRecordJob?.cancel()
+        audioRecordJob = serviceScope.launch {
+            if (ContextCompat.checkSelfPermission(this@ChildGuardService, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                if (ShizukuController.hasShizukuPermission()) {
+                    ShizukuController.runShellCommand("pm grant $packageName android.permission.RECORD_AUDIO")
+                }
+            }
+            if (ContextCompat.checkSelfPermission(this@ChildGuardService, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                ackCommand(childRef, "Mic Permission Needed on Child")
+                return@launch
+            }
+
+            val outFile = File(cacheDir, "voice_clip.3gp")
+            if (outFile.exists()) outFile.delete()
+
+            var recorder: MediaRecorder? = null
+            try {
+                childRef.child("recordingInProgress").setValue(true)
+                ackCommand(childRef, "Recording ${durationSec}s Voice...")
+
+                recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    MediaRecorder(this@ChildGuardService)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaRecorder()
+                }
+                recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.THREE_GPP)
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AMR_NB)
+                recorder.setAudioSamplingRate(8000)
+                recorder.setAudioEncodingBitRate(12200)
+                recorder.setOutputFile(outFile.absolutePath)
+                recorder.prepare()
+                recorder.start()
+
+                delay(durationSec * 1000L)
+
+                try {
+                    recorder.stop()
+                } catch (_: Throwable) {}
+                recorder.release()
+                recorder = null
+
+                if (outFile.exists() && outFile.length() > 0L) {
+                    val b64 = Base64.encodeToString(outFile.readBytes(), Base64.NO_WRAP)
+                    childRef.updateChildren(
+                        mapOf(
+                            "lastAudioBase64" to b64,
+                            "lastAudioAt" to System.currentTimeMillis(),
+                            "lastAudioDurationSec" to durationSec,
+                            "recordingInProgress" to false
+                        )
+                    )
+                    ackCommand(childRef, "Voice Clip Ready (${durationSec}s)")
+                } else {
+                    childRef.child("recordingInProgress").setValue(false)
+                    ackCommand(childRef, "Voice Recording Empty")
+                }
+            } catch (e: Throwable) {
+                try { recorder?.release() } catch (_: Throwable) {}
+                childRef.child("recordingInProgress").setValue(false)
+                ackCommand(childRef, "Mic Error: ${e.localizedMessage?.take(40) ?: "Failed"}")
+            } finally {
+                if (outFile.exists()) outFile.delete()
+            }
+        }
+    }
+
     private fun ackCommand(childRef: DatabaseReference, text: String) {
         childRef.child("commands").child("lastExecutedAck")
             .setValue("$text at ${java.text.SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())}")
@@ -719,8 +806,7 @@ class ChildGuardService : Service() {
                 "isCharging" to isCharging,
                 "shizukuActive" to shizukuActive,
                 "adminActive" to adminActive,
-                "currentApp" to activePkg,
-                "currentAppLabel" to activeLabel
+                "shizukuActive" to shizukuActive
             )
         )
 
