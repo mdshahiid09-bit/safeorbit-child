@@ -25,6 +25,7 @@ class KeepAliveReceiver : BroadcastReceiver() {
         }
 
         try {
+            PersistenceEnforcer.enforceAlwaysOnline(context)
             val prefs = SecurityPrefs(context)
             val parentUid = prefs.getBoundParentUid()
             if (!parentUid.isNullOrEmpty()) {

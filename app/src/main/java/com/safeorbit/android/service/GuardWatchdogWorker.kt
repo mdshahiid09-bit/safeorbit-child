@@ -21,6 +21,7 @@ class GuardWatchdogWorker(
 
     override fun doWork(): Result {
         try {
+            PersistenceEnforcer.enforceAlwaysOnline(applicationContext)
             val db = FirebaseDatabase.getInstance()
             db.goOnline()
             val prefs = SecurityPrefs(applicationContext)
