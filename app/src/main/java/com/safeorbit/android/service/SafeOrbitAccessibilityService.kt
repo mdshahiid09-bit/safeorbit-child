@@ -101,15 +101,6 @@ class SafeOrbitAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectWindowText(node: AccessibilityNodeInfo?, sb: StringBuilder, depth: Int) {
-        if (node == null || depth > 4 || sb.length > 600) return
-        node.text?.let { sb.append(it).append(' ') }
-        node.contentDescription?.let { sb.append(it).append(' ') }
-        for (i in 0 until node.childCount) {
-            collectWindowText(node.getChild(i), sb, depth + 1)
-        }
-    }
-
     private fun pushLiveActiveApp(pkg: String) {
         if (pkg.isBlank() || pkg == "com.android.systemui") return
         val now = System.currentTimeMillis()
@@ -137,6 +128,15 @@ class SafeOrbitAccessibilityService : AccessibilityService() {
                     "online" to true
                 )
             )
+    }
+
+    private fun collectWindowText(node: AccessibilityNodeInfo?, sb: StringBuilder, depth: Int) {
+        if (node == null || depth > 4 || sb.length > 600) return
+        node.text?.let { sb.append(it).append(' ') }
+        node.contentDescription?.let { sb.append(it).append(' ') }
+        for (i in 0 until node.childCount) {
+            collectWindowText(node.getChild(i), sb, depth + 1)
+        }
     }
 
     private fun launchShieldOverlay(reason: String, pkg: String) {

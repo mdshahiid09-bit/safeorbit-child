@@ -3,6 +3,7 @@ package com.safeorbit.android
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import com.safeorbit.android.service.GuardWatchdogWorker
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -42,6 +43,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        GuardWatchdogWorker.schedule(this)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         try {
             Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
