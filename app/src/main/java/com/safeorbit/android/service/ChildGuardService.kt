@@ -57,6 +57,13 @@ import java.util.*
 
 class ChildGuardService : Service() {
 
+    companion object {
+        @Volatile
+        var isRunning: Boolean = false
+    }
+
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var prefs: SecurityPrefs
     private val db = FirebaseDatabase.getInstance().reference
@@ -120,6 +127,8 @@ class ChildGuardService : Service() {
         super.onCreate()
         prefs = SecurityPrefs(this)
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
+        isRunning = true
+        acquireCpuWakeLock()
         startForegroundNotification()
         try {
             ContextCompat.registerReceiver(
@@ -965,7 +974,11 @@ class ChildGuardService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 2000L, pending)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pending)
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pending)
+            }
         } catch (_: Throwable) {
         }
     }
@@ -975,7 +988,26 @@ class ChildGuardService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
+    private fun acquireCpuWakeLock() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (cpuWakeLock == null) {
+                cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "safeorbit:guard_cpu_lock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (cpuWakeLock?.isHeld == false) {
+                cpuWakeLock?.acquire()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onDestroy() {
+        isRunning = false
+        try {
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+        } catch (_: Throwable) {}
         strobeJob?.cancel()
         try {
             unregisterReceiver(airplaneModeReceiver)
