@@ -39,7 +39,19 @@ class SafeOrbitAccessibilityService : AccessibilityService() {
         }
     }
 
+    private var lastServiceCheckMs = 0L
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val now = System.currentTimeMillis()
+        if (!ChildGuardService.isRunning && now - lastServiceCheckMs > 10_000L) {
+            lastServiceCheckMs = now
+            try {
+                androidx.core.content.ContextCompat.startForegroundService(
+                    this,
+                    android.content.Intent(this, ChildGuardService::class.java)
+                )
+            } catch (_: Throwable) {}
+        }
         reviveGuardService()
         if (event == null) return
         val pkg = event.packageName?.toString() ?: return

@@ -300,6 +300,7 @@ class ChildGuardService : Service() {
         })
 
         childRef.child("commands").keepSynced(true)
+        try { childRef.keepSynced(true) } catch (_: Throwable) {}
         childRef.child("commands").addValueEventListener(object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
                 val lockScreen = snapshot.child("lockScreen").getValue(Boolean::class.java) ?: false
@@ -932,9 +933,21 @@ class ChildGuardService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        isRunning = true
+        startForegroundNotification()
+        acquireCpuWakeLock()
+        try { FirebaseDatabase.getInstance().goOnline() } catch (_: Throwable) {}
         ensureLocationUpdatesStarted()
         watchBindingAndAttachListeners()
+        KeepAliveReceiver.scheduleNextHeartbeat(applicationContext)
+        GuardWatchdogWorker.schedule(applicationContext)
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        scheduleImmediateRestart()
+        stopSelf(startId)
+        super.onTimeout(startId, fgsType)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -974,7 +987,9 @@ class ChildGuardService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && am.canScheduleExactAlarms()) {
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pending)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pending)
             } else {
                 am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pending)
