@@ -1,309 +1,209 @@
 package com.safeorbit.android
 
-import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
+import com.safeorbit.android.service.GuardWatchdogWorker
 import android.view.WindowManager
-import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.google.firebase.database.DataSnapshot
-import com.google.firebase.database.DatabaseError
-import com.google.firebase.database.FirebaseDatabase
-import com.google.firebase.database.ServerValue
-import com.google.firebase.database.ValueEventListener
-import com.safeorbit.android.ui.SafeOrbitSplashWrapper
-import kotlinx.coroutines.delay
-import java.security.SecureRandom
-import java.util.UUID
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.common.api.ApiException
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.GoogleAuthProvider
+import com.safeorbit.android.service.ChildGuardService
+import com.safeorbit.android.ui.screens.*
+import com.safeorbit.android.ui.theme.SafeOrbitTheme
+import com.safeorbit.android.viewmodel.ChildViewModel
+import rikka.shizuku.Shizuku
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
-    companion object {
-        private const val RTDB_URL = "https://safe-orbit-341ca-default-rtdb.firebaseio.com"
-        private const val PREFS_NAME = "safeorbit_prefs"
-        private const val KEY_DEVICE_ID = "device_id"
-        private const val KEY_PAIRED = "is_paired"
-        private const val PAIRING_TTL_MS = 5 * 60 * 1000L
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        if (grantResult == PackageManager.PERMISSION_GRANTED) {
+            // Granted
+        }
     }
-
-    private lateinit var database: FirebaseDatabase
-    private lateinit var deviceId: String
-    private var presenceListener: ValueEventListener? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        GuardWatchdogWorker.schedule(this)
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        try {
+            Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
+        } catch (_: Throwable) {
+        }
 
-        database = FirebaseDatabase.getInstance(RTDB_URL)
-        deviceId = getOrCreateDeviceId()
-        setupRealtimePresence()
+        try {
+            val serviceIntent = Intent(this, ChildGuardService::class.java)
+            ContextCompat.startForegroundService(this, serviceIntent)
+        } catch (_: Throwable) {
+        }
 
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    SafeOrbitSplashWrapper {
-                        SafeOrbitHomeScreen(
-                            deviceId = deviceId,
-                            database = database,
-                            initialPaired = isPaired(),
-                            onPairingChanged = { paired -> setPaired(paired) },
-                            onSecureFlagChange = { secure -> setSecureWindow(secure) }
-                        )
-                    }
-                }
+            com.safeorbit.android.ui.SafeOrbitSplashWrapper {
+            SafeOrbitTheme {
+                SafeOrbitAppRoot()
+            }
+        
             }
         }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        updateHeartbeat()
     }
 
     override fun onDestroy() {
-        presenceListener?.let {
-            database.getReference(".info/connected").removeEventListener(it)
+        try {
+            Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+        } catch (_: Throwable) {
         }
         super.onDestroy()
     }
-
-    private fun setSecureWindow(enabled: Boolean) {
-        if (enabled) {
-            window.setFlags(
-                WindowManager.LayoutParams.FLAG_SECURE,
-                WindowManager.LayoutParams.FLAG_SECURE
-            )
-        } else {
-            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-    }
-
-    private fun getOrCreateDeviceId(): String {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val existing = prefs.getString(KEY_DEVICE_ID, null)
-        if (!existing.isNullOrBlank()) return existing
-        val generated = "child_${UUID.randomUUID().toString().replace("-", "").take(12)}"
-        prefs.edit().putString(KEY_DEVICE_ID, generated).apply()
-        return generated
-    }
-
-    private fun isPaired(): Boolean =
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_PAIRED, false)
-
-    private fun setPaired(paired: Boolean) {
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_PAIRED, paired)
-            .apply()
-    }
-
-    private fun setupRealtimePresence() {
-        val statusRef = database.getReference("devices/$deviceId/status")
-        val connectedRef = database.getReference(".info/connected")
-
-        presenceListener = object : ValueEventListener {
-            override fun onDataChange(snapshot: DataSnapshot) {
-                val connected = snapshot.getValue(Boolean::class.java) ?: false
-                if (connected) {
-                    val offlinePayload = mapOf(
-                        "isOnline" to false,
-                        "lastSeen" to ServerValue.TIMESTAMP
-                    )
-                    statusRef.onDisconnect().updateChildren(offlinePayload)
-
-                    val onlinePayload = mapOf(
-                        "isOnline" to true,
-                        "lastSeen" to ServerValue.TIMESTAMP,
-                        "deviceId" to deviceId
-                    )
-                    statusRef.updateChildren(onlinePayload)
-                }
-            }
-
-            override fun onCancelled(error: DatabaseError) = Unit
-        }
-
-        presenceListener?.let { connectedRef.addValueEventListener(it) }
-    }
-
-    private fun updateHeartbeat() {
-        database.getReference("devices/$deviceId/status").updateChildren(
-            mapOf(
-                "isOnline" to true,
-                "lastSeen" to ServerValue.TIMESTAMP
-            )
-        )
-    }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SafeOrbitHomeScreen(
-    deviceId: String,
-    database: FirebaseDatabase,
-    initialPaired: Boolean,
-    onPairingChanged: (Boolean) -> Unit,
-    onSecureFlagChange: (Boolean) -> Unit
-) {
-    var paired by remember { mutableStateOf(initialPaired) }
-    var pairingCode by remember { mutableStateOf("") }
-    var expiresAt by remember { mutableLongStateOf(0L) }
-    var secondsLeft by remember { mutableLongStateOf(0L) }
+fun SafeOrbitAppRoot(vm: ChildViewModel = viewModel()) {
+    val context = LocalContext.current
+    val maintenance by vm.maintenanceState.collectAsState()
+    val currentUser by vm.currentUser.collectAsState()
+    val banner by vm.statusMessage.collectAsState()
 
-    DisposableEffect(paired) {
-        onSecureFlagChange(!paired)
-        onDispose { onSecureFlagChange(false) }
+    var unlocked by remember { mutableStateOf(!vm.prefs.hasPinSet()) }
+    var authLoading by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
+
+    if (maintenance.enabled) {
+        FullScreenMaintenanceOverlay(maintenance)
+        return
     }
 
-    LaunchedEffect(deviceId) {
-        val pairedRef = database.getReference("devices/$deviceId/status/paired")
-        pairedRef.addValueEventListener(object : ValueEventListener {
-            override fun onDataChange(snapshot: DataSnapshot) {
-                val remotePaired = snapshot.getValue(Boolean::class.java) ?: false
-                paired = remotePaired
-                onPairingChanged(remotePaired)
-                if (remotePaired && pairingCode.isNotEmpty()) {
-                    database.getReference("pairing_codes/$pairingCode").removeValue()
-                    pairingCode = ""
-                    expiresAt = 0L
-                }
-            }
-
-            override fun onCancelled(error: DatabaseError) = Unit
-        })
-    }
-
-    fun generateNewPairingCode() {
-        if (pairingCode.isNotEmpty()) {
-            database.getReference("pairing_codes/$pairingCode").removeValue()
-        }
-        val random = SecureRandom()
-        val code = buildString {
-            repeat(8) { append(random.nextInt(10)) }
-        }
-        val now = System.currentTimeMillis()
-        val expiry = now + 5 * 60 * 1000L
-        pairingCode = code
-        expiresAt = expiry
-        database.getReference("pairing_codes/$code").setValue(
-            mapOf(
-                "deviceId" to deviceId,
-                "createdAt" to now,
-                "expiresAt" to expiry
-            )
+    if (!unlocked && vm.prefs.hasPinSet()) {
+        BiometricPinLockScreen(
+            prefs = vm.prefs,
+            onUnlocked = { unlocked = true }
         )
+        return
     }
 
-    LaunchedEffect(paired, pairingCode, expiresAt) {
-        if (!paired && pairingCode.isEmpty()) {
-            generateNewPairingCode()
-        }
-        while (!paired && expiresAt > 0L) {
-            val remaining = ((expiresAt - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
-            secondsLeft = remaining
-            if (remaining == 0L) {
-                database.getReference("pairing_codes/$pairingCode").removeValue()
-                pairingCode = ""
-                expiresAt = 0L
-                break
-            }
-            delay(1000L)
-        }
+    val webClientId = remember {
+        val id = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        if (id != 0) context.getString(id) else ""
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = "SafeOrbit Protection",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(modifier = Modifier.height(16.dp))
+    val googleClient = remember(webClientId) {
+        val builder = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestEmail()
+        if (webClientId.isNotBlank()) builder.requestIdToken(webClientId)
+        GoogleSignIn.getClient(context, builder.build())
+    }
 
-        if (paired) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text(
-                        text = "Connected to Vigilant Care",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Device ID: $deviceId\nProtection remains active until disconnected from the Parent app.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-            }
-        } else {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "One-Time Pairing Code",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = if (pairingCode.length == 8) {
-                            "${pairingCode.substring(0, 4)} ${pairingCode.substring(4, 8)}"
-                        } else {
-                            "Expired"
-                        },
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 4.sp
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    val mins = secondsLeft / 60
-                    val secs = secondsLeft % 60
-                    Text(
-                        text = if (secondsLeft > 0) {
-                            "Expires in %d:%02d • Screenshots blocked".format(mins, secs)
-                        } else {
-                            "Code expired. Generate a new one."
-                        },
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(onClick = { generateNewPairingCode() }) {
-                        Text("Generate New Code")
+    val signInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val task = GoogleSignIn.getSignedInAccountFromIntent(res.data)
+        try {
+            val account = task.getResult(ApiException::class.java)
+            val idToken = account.idToken
+            if (idToken != null) {
+                FirebaseAuth.getInstance().signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
+                    .addOnCompleteListener { authTask ->
+                        authLoading = false
+                        if (!authTask.isSuccessful) {
+                            authError = authTask.exception?.localizedMessage ?: "Authentication failed"
+                        }
                     }
-                }
+            } else {
+                authLoading = false
+                authError = "Missing ID Token. Add signed APK SHA-1 in Firebase Console."
+            }
+        } catch (e: ApiException) {
+            authLoading = false
+            authError = "Google Sign-In Error (${e.statusCode}). Add SHA-1 fingerprint to Firebase."
+        }
+    }
+
+    if (currentUser == null) {
+        ChildLoginScreen(
+            isLoading = authLoading,
+            errorMessage = authError,
+            onGoogleSignInClick = {
+                authLoading = true
+                authError = null
+                signInLauncher.launch(googleClient.signInIntent)
+            }
+        )
+        return
+    }
+
+    val navController = rememberNavController()
+    val backStack by navController.currentBackStackEntryAsState()
+    val route = backStack?.destination?.route ?: "home"
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(banner) {
+        banner?.let {
+            snackbarHostState.showSnackbar(it)
+            vm.clearStatusMessage()
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("SafeOrbit Shield") }
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = route == "home",
+                    onClick = { navController.navigate("home") { launchSingleTop = true } },
+                    icon = { Icon(Icons.Rounded.QrCode2, contentDescription = null) },
+                    label = { Text("Pairing") }
+                )
+                NavigationBarItem(
+                    selected = route == "permissions",
+                    onClick = { navController.navigate("permissions") { launchSingleTop = true } },
+                    icon = { Icon(Icons.Rounded.Bolt, contentDescription = null) },
+                    label = { Text("Shizuku") }
+                )
+                NavigationBarItem(
+                    selected = route == "wellbeing",
+                    onClick = { navController.navigate("wellbeing") { launchSingleTop = true } },
+                    icon = { Icon(Icons.Rounded.BarChart, contentDescription = null) },
+                    label = { Text("Wellbeing") }
+                )
+                NavigationBarItem(
+                    selected = route == "security",
+                    onClick = { navController.navigate("security") { launchSingleTop = true } },
+                    icon = { Icon(Icons.Rounded.Fingerprint, contentDescription = null) },
+                    label = { Text("Security") }
+                )
+            }
+        }
+    ) { padding ->
+        NavHost(
+            navController = navController,
+            startDestination = "home",
+            modifier = Modifier.padding(padding)
+        ) {
+            composable("home") { ChildHomePairingScreen(vm) }
+            composable("permissions") { ChildPermissionsScreen(vm) }
+            composable("wellbeing") { ChildWellbeingScreen(vm) }
+            composable("security") { ChildSecurityScreen(vm) }
             }
         }
     }
-}
