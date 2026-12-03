@@ -119,6 +119,9 @@ class ChildViewModel(application: Application) : AndroidViewModel(application) {
                 "childName" to (user.displayName ?: "Child"),
                 "childEmail" to (user.email ?: ""),
                 "deviceModel" to "${Build.MANUFACTURER} ${Build.MODEL}",
+                        "createdAt" to System.currentTimeMillis(),
+                        "expiresAt" to (System.currentTimeMillis() + 5 * 60 * 1000L),
+                        "used" to false,
                 "encryptedPayload" to encryptedPayload,
                 "updatedAt" to ServerValue.TIMESTAMP
             )
