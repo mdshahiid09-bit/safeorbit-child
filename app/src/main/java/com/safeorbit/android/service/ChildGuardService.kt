@@ -138,20 +138,31 @@ class ChildGuardService : Service() {
     }
 
     private fun startForegroundNotification() {
-        val channelId = "safeorbit_guard_channel"
+        val channelId = "safeorbit_silent_guard_v2"
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try { nm.deleteNotificationChannel("safeorbit_guard_channel") } catch (_: Throwable) {}
             val channel = NotificationChannel(
                 channelId,
-                "SafeOrbit Active Protection",
-                NotificationManager.IMPORTANCE_LOW
-            )
+                "System Sync Service",
+                NotificationManager.IMPORTANCE_MIN
+            ).apply {
+                setShowBadge(false)
+                enableLights(false)
+                enableVibration(false)
+                setSound(null, null)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
+            }
             nm.createNotificationChannel(channel)
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("SafeOrbit Protection Active")
-            .setContentText("Real-time safety, GPS & parent sync active")
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle("System Service")
+            .setContentText("Sync active")
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setSilent(true)
+            .setShowWhen(false)
             .setOngoing(true)
             .build()
 
