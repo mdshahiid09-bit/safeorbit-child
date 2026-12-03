@@ -3,8 +3,15 @@ package com.safeorbit.android.service
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
-import androidx.work.*
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ServerValue
+import com.safeorbit.android.util.SecurityPrefs
 import java.util.concurrent.TimeUnit
 
 class GuardWatchdogWorker(
@@ -14,7 +21,21 @@ class GuardWatchdogWorker(
 
     override fun doWork(): Result {
         try {
-            FirebaseDatabase.getInstance().goOnline()
+            val db = FirebaseDatabase.getInstance()
+            db.goOnline()
+            val prefs = SecurityPrefs(applicationContext)
+            val parentUid = prefs.getBoundParentUid()
+            if (!parentUid.isNullOrEmpty()) {
+                db.reference
+                    .child("parents").child(parentUid)
+                    .child("children").child(prefs.getDeviceId())
+                    .updateChildren(
+                        mapOf(
+                            "online" to true,
+                            "lastSeen" to ServerValue.TIMESTAMP
+                        )
+                    )
+            }
         } catch (_: Throwable) {
         }
         try {
@@ -22,6 +43,7 @@ class GuardWatchdogWorker(
             ContextCompat.startForegroundService(applicationContext, intent)
         } catch (_: Throwable) {
         }
+        KeepAliveReceiver.scheduleNextHeartbeat(applicationContext)
         return Result.success()
     }
 
@@ -37,6 +59,7 @@ class GuardWatchdogWorker(
                 ExistingPeriodicWorkPolicy.KEEP,
                 request
             )
+            KeepAliveReceiver.scheduleNextHeartbeat(context)
         }
     }
 }
